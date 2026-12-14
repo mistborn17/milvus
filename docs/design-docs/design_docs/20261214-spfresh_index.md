@@ -25,6 +25,57 @@ global rebuild problem mostly shows up in growing data. An index that stays
 balanced under inserts and deletes is useful there, and is a step towards a
 disk-resident updatable index.
 
+## Why another index
+
+Milvus already has many vector indexes. None of them keeps its partitions
+balanced while vectors are added and deleted, which is the gap SPFRESH fills.
+
+| Index | How it handles new and deleted vectors |
+| --- | --- |
+| `FLAT` | Exact, but every query scans every vector. |
+| `IVF_FLAT`, `IVF_SQ8`, `IVF_PQ`, `IVF_RABITQ`, `SCANN` | Lists are trained once. New vectors go to fixed centroids and lists are never split or merged. |
+| `IVF_FLAT_CC` (default growing-segment index) | Trained on the first rows of a growing segment, then later rows are appended to those fixed lists. |
+| `HNSW` family | Takes inserts, but deletes are only masked by the bitset, and the graph costs extra memory per vector. |
+| `DISKANN`, `AISAQ` | Disk resident, but built once per sealed segment, with no in-place update. |
+
+Today this matters most in growing segments. The growing index is trained on
+a prefix of the segment, so when later data does not look like that prefix
+(time-ordered ingestion, new topics, a new embedding source), a few lists
+absorb most of the new vectors. Queries then scan more and still miss
+neighbors. SPFRESH splits a posting as soon as it outgrows
+`posting_size_limit`, merges postings that empty out, and moves only the
+vectors a split affects, so query cost stays bounded and recall holds
+without a rebuild.
+
+A benchmark shows the effect. 100k vectors of dimension 128 arrive in time
+order: the first 10% come from 20 of 200 clusters and the rest from all 200.
+An IVF index with 128 lists is trained on the first 10%, as the growing index
+is, and SPFRESH is trained on the same 10%. Both then take the rest of the
+stream.
+
+| Index | Largest list | Recall@10 | Vectors scanned per query | Time per query |
+| --- | --- | --- | --- | --- |
+| IVF, nprobe 16 | 3752 | 0.572 | 18,681 | 2.19 ms |
+| IVF, nprobe 32 | 3752 | 0.773 | 34,693 | 4.43 ms |
+| SPFRESH, nprobe 16 | 256 | 0.995 | at most 4,096 | 0.60 ms |
+
+Without drift (the first 10% drawn from all 200 clusters), IVF reaches 0.992
+recall at nprobe 16, so the difference above comes from drift. The IVF here is
+a plain k-means IVF written for the benchmark, not Knowhere's `IVF_FLAT_CC`,
+and the drift is deliberately strong. Measuring the real growing index on
+realistic drift is part of the verification plan.
+
+Sealed segments are rebuilt by compaction, so there SPFRESH mainly competes
+with IVF and HNSW on the usual recall, memory and latency trade-offs, and it
+is not expected to beat them. Its longer-term value is that postings map
+directly onto disk blocks: the SPFresh paper keeps postings on SSD and
+updates them in place, which would give Milvus an updatable disk index.
+`DISKANN` and `AISAQ` cannot do that today.
+
+If neither the growing-segment case nor an updatable disk index is wanted,
+this index is not worth adding. Reviewing this proposal before the code is
+how to decide that.
+
 ## Background: SPANN and LIRE
 
 - Vectors are grouped into postings. Each posting has a centroid, and the
@@ -194,6 +245,9 @@ The work lands in three pull requests, each reviewable on its own:
 | 200 wide clusters, bulk | 1.5 s | 1314 | 0.993 (16), 0.996 (256) | 0.17 ms, 0.54 ms |
 | 200 wide clusters, 10% trained then inserted in 10k batches | 2.5 s | n/a | 0.995 to 1.000 (8 to 128) | n/a |
 
+- Planned: compare `SPFRESH` with `IVF_FLAT_CC` as the growing-segment index
+  on a time-ordered dataset with real drift, on recall, query latency and
+  memory, before proposing it as an interim index option.
 - Not yet run: the Knowhere adapter and its test have been compiled against
   the pinned Knowhere and milvus-common headers but not linked or run, and
   there are no end-to-end tests through `CreateIndex` and `Search` yet.
