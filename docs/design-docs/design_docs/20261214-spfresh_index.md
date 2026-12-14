@@ -1,6 +1,11 @@
-# SPFRESH vector index
+# MEP: SPFRESH vector index
 
-Status: experimental, in-memory only.
+- **Created:** 2026-12-14
+- **Author(s):** @mistborn17
+- **Status:** Draft
+- **Component:** segcore (index), Knowhere integration, Go SDK
+- **Related Issues:** N/A
+- **Released:** TBD
 
 This document describes an in-memory implementation of SPFresh (Xu et al.,
 "SPFresh: Incremental In-Place Update for Billion-Scale Vector Search",
@@ -134,6 +139,17 @@ Supported metrics: `L2`, `IP` and `COSINE`.
   registration, not the API.
 - Wrapping Microsoft's SPFresh code. It is tied to SPTAG's build system and to
   SPDK for its disk path, which Milvus does not ship.
+
+## Implementation plan
+
+The work lands in three pull requests, each reviewable on its own:
+
+1. This design.
+2. The engine: `internal/core/src/index/vector/spfresh/SpfreshEngine.{h,cpp}`
+   and its unit tests. It depends only on the C++ standard library and is not
+   reachable from Milvus yet.
+3. The wiring: the Knowhere adapter that registers `SPFRESH`, its tests, and
+   the Go client helpers.
 
 ## Limitations and follow-ups
 
