@@ -194,6 +194,9 @@ const (
 	OffsetMapping    = `offset_mapping`
 	Centroids        = "centroids"
 
+	// TopicStatsPath storage path const for topic clustering hierarchies.
+	TopicStatsPath = `topic_stats`
+
 	// TextIndexPath storage path const for text index
 	TextIndexPath = "text_log"
 
@@ -293,6 +296,7 @@ var InternalStorageRootSegments = []string{
 	ExternalRefreshResultsRootPath,
 	WalSummaryRootPath,
 	PKIndexPath,
+	TopicStatsPath,
 }
 
 // LocalOnlyStorageRootSegments lists top-level directories that are rooted at

@@ -296,6 +296,23 @@ var (
 			Help:      "bytes of primary key index tables that compactions read (in) and wrote (out)",
 		}, []string{"direction"})
 
+	DataCoordTopicClusteringBuilds = newCollectionCounterVec(
+		prometheus.CounterOpts{
+			Namespace: milvusNamespace,
+			Subsystem: typeutil.DataCoordRole,
+			Name:      "topic_clustering_builds_total",
+			Help:      "topic hierarchies built, by why they were built (initial, drift, config_change)",
+		}, []string{collectionIDLabelName, reasonLabelName})
+
+	// A drift score is a ratio, so it is not summed across collections.
+	DataCoordTopicClusteringDriftScore = newCollectionGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: milvusNamespace,
+			Subsystem: typeutil.DataCoordRole,
+			Name:      "topic_clustering_drift_score",
+			Help:      "mean distance of new vectors to their leaf topic, divided by the mean at build time",
+		}, []string{collectionIDLabelName}, collectionGaugeAggregateDisabled)
+
 	DataCoordCompactionLatency = newVChannelHistogramVec(
 		prometheus.HistogramOpts{
 			Namespace: milvusNamespace,
@@ -628,6 +645,8 @@ func RegisterDataCoord(registry *prometheus.Registry) {
 	registry.MustRegister(DataCoordPKIndexCompactionTaskNum)
 	registry.MustRegister(DataCoordPKIndexCompactionTotal)
 	registry.MustRegister(DataCoordPKIndexCompactionBytes)
+	registry.MustRegister(DataCoordTopicClusteringBuilds)
+	registry.MustRegister(DataCoordTopicClusteringDriftScore)
 	registry.MustRegister(ImportJobLatency)
 	registry.MustRegister(ImportTaskLatency)
 	registry.MustRegister(DataCoordSizeStoredL0Segment)
@@ -665,6 +684,12 @@ func RegisterDataCoord(registry *prometheus.Registry) {
 }
 
 func CleanupDataCoordWithCollectionID(collectionID int64) {
+	DataCoordTopicClusteringBuilds.DeletePartialMatch(prometheus.Labels{
+		collectionIDLabelName: fmt.Sprint(collectionID),
+	})
+	DataCoordTopicClusteringDriftScore.DeletePartialMatch(prometheus.Labels{
+		collectionIDLabelName: fmt.Sprint(collectionID),
+	})
 	IndexTaskNum.DeletePartialMatch(prometheus.Labels{
 		collectionIDLabelName: fmt.Sprint(collectionID),
 	})

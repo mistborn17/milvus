@@ -81,6 +81,9 @@ const (
 	// IndexKey request for get index list/detail from the datacoord
 	IndexKey = "index"
 
+	// TopicsKey request for get the topic hierarchy of a collection from the datacoord
+	TopicsKey = "topics"
+
 	// SyncTaskKey request for get sync tasks from the datanode
 	SyncTaskKey = "sync_tasks"
 

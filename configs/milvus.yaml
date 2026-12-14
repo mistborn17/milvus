@@ -1156,9 +1156,24 @@ dataCoord:
     scalarIndexTaskSlotUsage: 16 # slot usage of scalar index task per 512mb
     statsTaskSlotUsage: 8 # slot usage of stats task per 512mb
     analyzeTaskSlotUsage: 65535 # slot usage of analyze task
+    topicClusteringTaskSlotUsage: 8 # slot usage of a topic clustering summarize or build task
   jsonShreddingMaxColumns: 1024 # the max number of columns to shred
   jsonShreddingRatioThreshold: 0.3 # the ratio threshold to shred
   jsonShreddingWriteBatchSize: 81920 # the batch size to write; values must be positive, otherwise the default is used
+  topicClustering:
+    # Cluster-wide switch for topic clustering. A collection is clustered only when
+    # it also sets the property topic_clustering.enabled=true.
+    enable: true
+    checkInterval: 300 # seconds between two looks for collections whose segments need a summary or whose topics need a build
+    minDriftSamples: 10000 # vectors from new segments scored against the topics before their drift is judged
+    minRebuildInterval: 3600 # smallest number of seconds between two drift rebuilds of one collection
+    maxConcurrentTasks: 8 # topic clustering summarize and build tasks running at once, cluster-wide
+    sampleSize: 65536 # vectors a segment summary keeps in memory to seed k-means++
+    epochs: 3 # mini-batch passes over a segment when summarizing it, and Lloyd iterations per level when building from summaries
+    batchSize: 4096 # vectors per mini-batch
+    rowsPerPoint: 1024 # rows a segment summary point stands for; a segment keeps between 2 and 4096 points
+    summarizeTaskRows: 2000000 # rows one summarize task reads at most, so the segments of a collection are spread over DataNodes; a larger segment gets a task of its own
+    maxBuildPoints: 262144 # summary points one build merges at most; rowsPerPoint grows for new summaries of a collection that would pass it
   ip:  # TCP/IP address of dataCoord. If not specified, use the first unicastable address
   port: 13333 # TCP port of dataCoord
   grpc:

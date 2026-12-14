@@ -30,6 +30,7 @@ import (
 	"github.com/milvus-io/milvus/pkg/v3/mlog"
 	"github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/pkindexpb"
+	"github.com/milvus-io/milvus/pkg/v3/proto/topicclusteringpb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/workerpb"
 	"github.com/milvus-io/milvus/pkg/v3/taskcommon"
 	"github.com/milvus-io/milvus/pkg/v3/util/merr"
@@ -139,6 +140,13 @@ type Cluster interface {
 	// DropPKIndexCompaction drops a primary key index compaction task.
 	// A non-nil error is a transport failure, or a node that cannot be reached (merr.ErrNodeNotFound).
 	DropPKIndexCompaction(nodeID int64, taskID int64) error
+	// CreateTopicClustering creates a topic clustering build or drift task.
+	CreateTopicClustering(nodeID int64, in *topicclusteringpb.Request, resource taskcommon.Resource) error
+	// QueryTopicClustering queries a topic clustering task. State taskcommon.None
+	// with a nil error means the node does not know the task.
+	QueryTopicClustering(nodeID int64, taskID int64) (*topicclusteringpb.Result, taskcommon.State, string, error)
+	// DropTopicClustering drops a topic clustering task.
+	DropTopicClustering(nodeID int64, taskID int64) error
 }
 
 var _ Cluster = (*cluster)(nil)
@@ -1166,6 +1174,53 @@ func (c *cluster) QueryPKIndexCompaction(nodeID int64, taskID int64) (*pkindexpb
 func (c *cluster) DropPKIndexCompaction(nodeID int64, taskID int64) error {
 	if err := c.dropTask(nodeID, pkindexCompactionProperties(taskID)); err != nil {
 		return merr.Wrapf(err, "drop pkindex compaction %d on node %d", taskID, nodeID)
+	}
+	return nil
+}
+
+func topicClusteringProperties(taskID int64) taskcommon.Properties {
+	properties := taskcommon.NewProperties(nil)
+	properties.AppendClusterID(paramtable.Get().CommonCfg.ClusterPrefix.GetValue())
+	properties.AppendTaskID(taskID)
+	properties.AppendType(taskcommon.TopicClustering)
+	return properties
+}
+
+func (c *cluster) CreateTopicClustering(nodeID int64, in *topicclusteringpb.Request, resource taskcommon.Resource) error {
+	properties := topicClusteringProperties(in.GetTaskId())
+	properties.AppendTaskSlot(in.GetTaskSlot())
+	properties.AppendTaskResource(resource)
+	properties.AppendTaskVersion(in.GetVersion())
+	c.appendCollection(properties, in.GetCollectionId())
+	if err := c.createTask(nodeID, in, properties); err != nil {
+		return merr.Wrapf(err, "create topic clustering task %d on node %d", in.GetTaskId(), nodeID)
+	}
+	return nil
+}
+
+func (c *cluster) QueryTopicClustering(nodeID int64, taskID int64) (*topicclusteringpb.Result, taskcommon.State, string, error) {
+	resp, err := c.queryTask(nodeID, topicClusteringProperties(taskID))
+	if err != nil {
+		return nil, taskcommon.None, "", merr.Wrapf(err, "query topic clustering task %d on node %d", taskID, nodeID)
+	}
+	resProperties := taskcommon.NewProperties(resp.GetProperties())
+	state, err := resProperties.GetTaskState()
+	if err != nil {
+		return nil, taskcommon.None, "", merr.Wrapf(err, "query topic clustering task %d on node %d", taskID, nodeID)
+	}
+	if state == taskcommon.Finished && len(resp.GetPayload()) == 0 {
+		return nil, taskcommon.None, "", merr.WrapErrServiceInternalMsg("topic clustering task %d on node %d: finished without payload", taskID, nodeID)
+	}
+	result := &topicclusteringpb.Result{}
+	if err := proto.Unmarshal(resp.GetPayload(), result); err != nil {
+		return nil, taskcommon.None, "", merr.WrapErrServiceInternalErr(err, "unmarshal the result of topic clustering task %d on node %d", taskID, nodeID)
+	}
+	return result, state, resProperties.GetTaskReason(), nil
+}
+
+func (c *cluster) DropTopicClustering(nodeID int64, taskID int64) error {
+	if err := c.dropTask(nodeID, topicClusteringProperties(taskID)); err != nil {
+		return merr.Wrapf(err, "drop topic clustering task %d on node %d", taskID, nodeID)
 	}
 	return nil
 }

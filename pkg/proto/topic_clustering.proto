@@ -1,0 +1,175 @@
+syntax = "proto3";
+
+package milvus.proto.topicclustering;
+
+option go_package = "github.com/milvus-io/milvus/pkg/v3/proto/topicclusteringpb";
+
+import "common.proto";
+import "data_coord.proto";
+import "index_coord.proto";
+import "schema.proto";
+
+// Topic clustering builds a hierarchy of k-means topics over one vector field
+// of a collection and keeps it current as data drifts. See
+// docs/design-docs/design_docs/20261213-topic-clustering.md.
+
+enum TaskType {
+  TaskTypeNone = 0;
+  // Fit a new hierarchy from the summaries of every listed segment. Reads
+  // only the summaries, never the raw vectors.
+  TaskTypeBuild = 1;
+  // Summarize each listed segment into weighted local centroids and write
+  // the summary to object storage. The segments in score_segment_ids are
+  // also scored against the current hierarchy, for drift.
+  TaskTypeSummarize = 2;
+}
+
+enum BuildReason {
+  BuildReasonNone = 0;
+  // The collection has no hierarchy yet.
+  BuildReasonInitial = 1;
+  // New data drifted past the collection's drift ratio.
+  BuildReasonDrift = 2;
+  // The field, metric or levels changed.
+  BuildReasonConfigChange = 3;
+}
+
+// Settings are what a hierarchy is built with. A change to any of them
+// needs a new build.
+message Settings {
+  int64 field_id = 1;
+  // L2 or COSINE.
+  string metric = 2;
+  // Topics per node at each level, top level first.
+  repeated int32 levels = 3;
+  int64 dim = 4;
+}
+
+// TaskResult is what a worker reports for a finished task.
+message TaskResult {
+  // Build: vectors in the hierarchy. Summarize: vectors scored for drift.
+  int64 num_vectors = 1;
+  // Build: mean distance of each vector to its leaf topic.
+  double baseline_distance = 2;
+  // Summarize: mean leaf distance of the scored vectors over the baseline.
+  double drift_score = 3;
+  // Build: number of topics at every level together.
+  int64 num_topics = 4;
+  // Summarize: sum of the leaf distances of the scored vectors, so drift
+  // can be added up over tasks.
+  double distance_sum = 5;
+  // Summarize: vectors summarized. Build: summary points merged.
+  int64 num_summarized = 6;
+}
+
+// Task is one build or summarize task, kept in the DataCoord meta at
+// datacoord-meta/topic-clustering-task/{task_id}.
+message Task {
+  int64 task_id = 1;
+  int64 collection_id = 2;
+  TaskType type = 3;
+  Settings settings = 4;
+  repeated int64 segment_ids = 5;
+  BuildReason reason = 6;
+  // Increases every time the task is sent to a worker.
+  int64 version = 7;
+  int64 node_id = 8;
+  index.JobState state = 9;
+  string fail_reason = 10;
+  // Build: the object the worker writes the hierarchy to.
+  // Summarize: the hierarchy score_segment_ids are scored against.
+  string hierarchy_path = 11;
+  TaskResult result = 12;
+  // Unix milliseconds.
+  int64 create_time = 13;
+  // Summarize: the segments to score for drift, a subset of segment_ids.
+  repeated int64 score_segment_ids = 14;
+  // Summarize: summary points to keep per segment.
+  map<int64, int64> summary_points = 15;
+  // Build: summary points to merge, which sizes the task's memory.
+  int64 total_summary_points = 16;
+  // The folder the summaries are written to and read from.
+  string summary_dir = 17;
+}
+
+// Info is the current hierarchy of one collection, kept in the DataCoord
+// meta at datacoord-meta/topic-clustering-info/{collection_id}.
+message Info {
+  int64 collection_id = 1;
+  Settings settings = 2;
+  // The ID of the build task that made the hierarchy.
+  int64 version = 3;
+  string hierarchy_path = 4;
+  // Healthy segments whose rows are already described by the hierarchy:
+  // the build's input, segments a drift check found close to the topics,
+  // and compaction results made only from such segments.
+  repeated int64 covered_segment_ids = 5;
+  int64 num_vectors = 6;
+  double baseline_distance = 7;
+  // The score of the last drift check, 0 before the first one.
+  double last_drift_score = 8;
+  // A drift check went past the ratio; the rebuild waits for the minimum
+  // interval between builds.
+  bool rebuild_pending = 9;
+  // Unix milliseconds.
+  int64 build_time = 10;
+  BuildReason build_reason = 11;
+  int64 num_topics = 12;
+  // The version before this one, kept for readers that are still on it.
+  string previous_path = 13;
+  // Older versions that garbage collection still has to remove.
+  repeated string retired_paths = 14;
+  // Unix milliseconds of the last drift check.
+  int64 last_drift_time = 15;
+  // The field, metric and dimension the summaries were made with, as
+  // "field/metric/dim". A change makes every summary stale.
+  string summary_key = 16;
+  // Segments whose summary is in object storage under summary_key.
+  repeated int64 summarized_segment_ids = 17;
+  // Drift seen in summaries since the last check: vectors scored, the sum
+  // of their leaf distances, and their segments.
+  int64 pending_drift_vectors = 18;
+  double pending_drift_sum = 19;
+  repeated int64 pending_drift_segment_ids = 20;
+}
+
+// Request is the payload of a CreateTask of type TopicClustering.
+message Request {
+  string cluster_id = 1;
+  int64 task_id = 2;
+  int64 version = 3;
+  int64 collection_id = 4;
+  TaskType type = 5;
+  Settings settings = 6;
+  repeated data.CompactionSegmentBinlogs segments = 7;
+  schema.CollectionSchema schema = 8;
+  index.StorageConfig storage_config = 9;
+  // Build: the object to write. Summarize: the hierarchy to score against,
+  // empty when there is nothing to score.
+  string hierarchy_path = 10;
+  // Engine settings, from dataCoord.topicClustering.* on the coordinator.
+  int64 sample_size = 11;
+  int64 epochs = 12;
+  int64 batch_size = 13;
+  int64 seed = 14;
+  int64 task_slot = 15;
+  repeated common.KeyValuePair plugin_context = 16;
+  // Summarize: the segments to score, a subset of segments.
+  repeated int64 score_segment_ids = 17;
+  // Summarize: summary points to keep per segment.
+  map<int64, int64> summary_points = 18;
+  // Where summaries are written (summarize) and read (build), one object
+  // per segment named by its ID.
+  string summary_dir = 19;
+  // Build: the segments whose summaries to merge.
+  repeated int64 segment_ids = 20;
+}
+
+// Result is the payload of a QueryTask of type TopicClustering.
+message Result {
+  common.Status status = 1;
+  int64 task_id = 2;
+  index.JobState state = 3;
+  string fail_reason = 4;
+  TaskResult result = 5;
+}

@@ -7228,6 +7228,21 @@ type dataCoordConfig struct {
 	JSONStatsWriteBatchSize          ParamItem `refreshable:"true"`
 
 	RequestTimeoutSeconds ParamItem `refreshable:"true"`
+
+	// Topic clustering (dataCoord.topicClustering.*), see
+	// docs/design-docs/design_docs/20261213-topic-clustering.md.
+	TopicClusteringEnable             ParamItem `refreshable:"true"`
+	TopicClusteringCheckInterval      ParamItem `refreshable:"true"`
+	TopicClusteringMinDriftSamples    ParamItem `refreshable:"true"`
+	TopicClusteringMinRebuildInterval ParamItem `refreshable:"true"`
+	TopicClusteringMaxConcurrentTasks ParamItem `refreshable:"true"`
+	TopicClusteringSampleSize         ParamItem `refreshable:"true"`
+	TopicClusteringEpochs             ParamItem `refreshable:"true"`
+	TopicClusteringBatchSize          ParamItem `refreshable:"true"`
+	TopicClusteringTaskSlotUsage      ParamItem `refreshable:"true"`
+	TopicClusteringRowsPerPoint       ParamItem `refreshable:"true"`
+	TopicClusteringSummarizeTaskRows  ParamItem `refreshable:"true"`
+	TopicClusteringMaxBuildPoints     ParamItem `refreshable:"true"`
 }
 
 func (p *dataCoordConfig) init(base *BaseTable) {
@@ -9495,6 +9510,175 @@ re-ingesting. A job that timed out before applying carries 0 and left the collec
 		Export:       false,
 	}
 	p.RequestTimeoutSeconds.Init(base.mgr)
+
+	p.TopicClusteringEnable = ParamItem{
+		Key:          "dataCoord.topicClustering.enable",
+		Version:      "3.1.0",
+		DefaultValue: "true",
+		Doc: `Cluster-wide switch for topic clustering. A collection is clustered only when
+it also sets the property topic_clustering.enabled=true.`,
+		Export: true,
+	}
+	p.TopicClusteringEnable.Init(base.mgr)
+
+	p.TopicClusteringCheckInterval = ParamItem{
+		Key:          "dataCoord.topicClustering.checkInterval",
+		Version:      "3.1.0",
+		DefaultValue: "300",
+		Doc:          "seconds between two looks for collections whose segments need a summary or whose topics need a build",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "1"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringCheckInterval.Init(base.mgr)
+
+	p.TopicClusteringMinDriftSamples = ParamItem{
+		Key:          "dataCoord.topicClustering.minDriftSamples",
+		Version:      "3.1.0",
+		DefaultValue: "10000",
+		Doc:          "vectors from new segments scored against the topics before their drift is judged",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "1"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringMinDriftSamples.Init(base.mgr)
+
+	p.TopicClusteringMinRebuildInterval = ParamItem{
+		Key:          "dataCoord.topicClustering.minRebuildInterval",
+		Version:      "3.1.0",
+		DefaultValue: "3600",
+		Doc:          "smallest number of seconds between two drift rebuilds of one collection",
+		Export:       true,
+	}
+	p.TopicClusteringMinRebuildInterval.Init(base.mgr)
+
+	p.TopicClusteringMaxConcurrentTasks = ParamItem{
+		Key:          "dataCoord.topicClustering.maxConcurrentTasks",
+		Version:      "3.1.0",
+		DefaultValue: "8",
+		Doc:          "topic clustering summarize and build tasks running at once, cluster-wide",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "1"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringMaxConcurrentTasks.Init(base.mgr)
+
+	p.TopicClusteringSampleSize = ParamItem{
+		Key:          "dataCoord.topicClustering.sampleSize",
+		Version:      "3.1.0",
+		DefaultValue: "65536",
+		Doc:          "vectors a segment summary keeps in memory to seed k-means++",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "65536"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringSampleSize.Init(base.mgr)
+
+	p.TopicClusteringEpochs = ParamItem{
+		Key:          "dataCoord.topicClustering.epochs",
+		Version:      "3.1.0",
+		DefaultValue: "3",
+		Doc:          "mini-batch passes over a segment when summarizing it, and Lloyd iterations per level when building from summaries",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "1"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringEpochs.Init(base.mgr)
+
+	p.TopicClusteringBatchSize = ParamItem{
+		Key:          "dataCoord.topicClustering.batchSize",
+		Version:      "3.1.0",
+		DefaultValue: "4096",
+		Doc:          "vectors per mini-batch",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "4096"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringBatchSize.Init(base.mgr)
+
+	p.TopicClusteringTaskSlotUsage = ParamItem{
+		Key:          "dataCoord.slot.topicClusteringTaskSlotUsage",
+		Version:      "3.1.0",
+		DefaultValue: "8",
+		Doc:          "slot usage of a topic clustering summarize or build task",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "1"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringTaskSlotUsage.Init(base.mgr)
+
+	p.TopicClusteringRowsPerPoint = ParamItem{
+		Key:          "dataCoord.topicClustering.rowsPerPoint",
+		Version:      "3.1.0",
+		DefaultValue: "1024",
+		Doc:          "rows a segment summary point stands for; a segment keeps between 2 and 4096 points",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "1024"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringRowsPerPoint.Init(base.mgr)
+
+	p.TopicClusteringSummarizeTaskRows = ParamItem{
+		Key:          "dataCoord.topicClustering.summarizeTaskRows",
+		Version:      "3.1.0",
+		DefaultValue: "2000000",
+		Doc:          "rows one summarize task reads at most, so the segments of a collection are spread over DataNodes; a larger segment gets a task of its own",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "2000000"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringSummarizeTaskRows.Init(base.mgr)
+
+	p.TopicClusteringMaxBuildPoints = ParamItem{
+		Key:          "dataCoord.topicClustering.maxBuildPoints",
+		Version:      "3.1.0",
+		DefaultValue: "262144",
+		Doc:          "summary points one build merges at most; rowsPerPoint grows for new summaries of a collection that would pass it",
+		Formatter: func(value string) string {
+			if getAsInt(value) < 1 {
+				return "262144"
+			}
+			return value
+		},
+		Export: true,
+	}
+	p.TopicClusteringMaxBuildPoints.Init(base.mgr)
 
 	p.JSONStatsMaxShreddingColumns = ParamItem{
 		Key:          "dataCoord.jsonShreddingMaxColumns",

@@ -37,6 +37,9 @@ const (
 	ExternalCopySegment Type = "ExternalCopySegment"
 	// PKIndexCompaction merges the tables of a primary key index vchannel.
 	PKIndexCompaction Type = "PKIndexCompaction"
+	// TopicClustering builds or drift-checks the topic hierarchy of a
+	// collection (internal/util/topicclustering).
+	TopicClustering Type = "TopicClustering"
 )
 
 var TypeList = []Type{
@@ -54,4 +57,5 @@ var TypeList = []Type{
 	CopySegment,
 	ExternalCopySegment,
 	PKIndexCompaction,
+	TopicClustering,
 }

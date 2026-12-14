@@ -136,6 +136,8 @@ const (
 	DCBuildIndexTasksPath = "/_dc/tasks/build_index"
 	// DCSegmentsPath is the path to get segments in DataCoord.
 	DCSegmentsPath = "/_dc/segments"
+	// DCTopicsPath is the path to get the topic hierarchy of a collection in DataCoord.
+	DCTopicsPath = "/_dc/topics"
 
 	// DNSyncTasksPath is the path to get sync tasks in DataNode.
 	DNSyncTasksPath = "/_dn/tasks/sync"
