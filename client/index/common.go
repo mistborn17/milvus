@@ -55,6 +55,7 @@ const (
 	DISKANN    IndexType = "DISKANN"
 	AISAQ      IndexType = "AISAQ"
 	SCANN      IndexType = "SCANN"
+	SPFRESH    IndexType = "SPFRESH"
 	MinHashLSH IndexType = "MINHASH_LSH"
 
 	// Sparse
