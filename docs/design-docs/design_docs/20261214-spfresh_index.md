@@ -134,6 +134,44 @@ self-contained engine that depends only on the C++ standard library.
   FNV-1a checksum. Loading checks every count, id and the checksum and rejects
   malformed data.
 
+### Filtered search
+
+Milvus passes scalar filters and deletes to vector indexes as a bitset of ids
+to skip. A posting index handles that badly when it only reads the `nprobe`
+nearest postings: under a strict filter those postings hold few or no passing
+vectors, so recall drops and the result list comes back short. SPFresh handles
+filters in two ways, chosen per query:
+
+- Keep probing. When the `nprobe` nearest postings yield fewer than `k`
+  passing vectors, the search widens to the next nearest postings (doubling
+  the probe count) until `k` pass or every posting has been read. Results are
+  only short when fewer than `k` live vectors pass in the whole segment. This
+  also covers postings emptied by deletes.
+- Direct scan. Before probing, the search checks the filter on 1024 evenly
+  spaced ids to estimate how many vectors pass. When the estimate is no more
+  than the vectors `nprobe` postings would hold (`nprobe` times
+  `posting_size_limit`), it skips the postings and scores every passing live
+  vector. That is exact and cheaper than reading postings that are mostly
+  filtered out. Range search uses the same direct scan.
+
+This mirrors what Knowhere's own indexes do: IVF keeps probing lists until the
+top-k is full, and HNSW falls back to brute force when few vectors pass.
+
+On 100k 128-dimension vectors (L2, default parameters, bulk build, random
+filter, 200 queries), recall@10 and filled results at nprobe 16 / 64 / 256:
+
+| Vectors kept | Probing only | With filter handling |
+| --- | --- | --- |
+| 50% | 0.993 / 0.995 / 0.997 | 0.993 / 0.995 / 1.000 |
+| 10% | 0.966 / 0.969 / 0.975 | 0.966 / 1.000 / 1.000 |
+| 5% | not run | 0.925 / 1.000 / 1.000 |
+| 1% | 0.434 / 0.461 / 0.540, 5.7 to 10 of 10 filled | 1.000, 10 of 10 filled |
+| 0.1% | 0.053 / 0.068 / 0.131, 0.5 to 2.2 of 10 filled | 1.000, 10 of 10 filled |
+
+With filter handling every query filled all 10 results, and queries took
+0.06 to 0.32 ms except for the wider direct scans at 10% and 5% with nprobe 64
+or more (0.6 to 0.7 ms) and the 50% case at nprobe 256 (1.9 ms).
+
 ### Knowhere adapter
 
 `internal/core/src/index/vector/spfresh/SpfreshIndexNode.cpp` implements
@@ -149,8 +187,9 @@ be accepted by `CreateIndex`.
 
 - Train builds the head from the training set; Add routes the vectors and waits
   for the rebuilder, so a serialized index has bounded postings.
-- Search and RangeSearch convert Knowhere's bitset into an id filter and honor
-  cancellation through the `OpContext`.
+- Search and RangeSearch convert Knowhere's bitset into an id filter, so the
+  filter handling above applies, and honor cancellation through the
+  `OpContext`.
 - GetVectorByIds returns the raw vectors (`HasRawData` is true).
 - Serialize writes one binary named `SPFRESH`. Deserialize and
   DeserializeFromFile both read it fully into memory. The index does not
@@ -219,14 +258,19 @@ The work lands in three pull requests, each reviewable on its own:
 - Versions are 7 bits. After 128 reinsertions of the same vector an old stale
   entry could look live again; search deduplicates results, so this can only
   cost a little work, never return a vector twice.
+- The direct scan checks the filter once per id in the segment. Reading
+  Knowhere's bitset directly (for example by skipping whole words of filtered
+  ids) would make it cheaper on large segments.
 - Replicas are added rarely in practice (about 1.05 entries per vector on the
   benchmarks below) because the RNG rule rejects most candidates.
 
 ## Verification
 
-- `SpfreshEngineTest.cpp`: 24 gtest cases covering recall against brute force
+- `SpfreshEngineTest.cpp`: 26 gtest cases covering recall against brute force
   for every metric, empty and growing heads, splits and reassignment under
-  drift, deletes and merges, filters, range search, raw vector retrieval,
+  drift, deletes and merges, filters (including filters that leave the nearest
+  postings empty and filters that 0.1% of vectors pass, which must return the
+  exact top-k), range search, raw vector retrieval,
   duplicate vectors, serialization round trips and corrupt input, concurrent
   add, search and delete, background and inline rebuild, and replica bounds.
   The suite also passes under AddressSanitizer, UndefinedBehaviorSanitizer and
