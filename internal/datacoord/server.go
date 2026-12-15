@@ -56,6 +56,7 @@ import (
 	"github.com/milvus-io/milvus/internal/datacoord/snapshot"
 	"github.com/milvus-io/milvus/internal/datacoord/stats"
 	"github.com/milvus-io/milvus/internal/datacoord/task"
+	"github.com/milvus-io/milvus/internal/datacoord/topicclustering"
 	"github.com/milvus-io/milvus/internal/dataview"
 	datanodeclient "github.com/milvus-io/milvus/internal/distributed/datanode/client"
 	etcdkv "github.com/milvus-io/milvus/internal/kv/etcd"
@@ -193,6 +194,7 @@ type Server struct {
 	indexInspector                   *index.IndexInspector
 	manifestIndexBackfillInspector   *index.ManifestIndexBackfillInspector
 	analyzeInspector                 *analyze.AnalyzeInspector
+	topicClusteringInspector         *topicclustering.Inspector
 	talonPrewarmInspector            *TalonPrewarmInspector
 	segmentChangeInspector           *segmentChangeInspector
 	externalCollectionRefreshManager externalrefresh.ExternalCollectionRefreshManager
@@ -422,6 +424,11 @@ func (s *Server) initDataCoord() (initErr error) {
 
 	s.initStatsInspector()
 	mlog.Info(s.ctx, "init statsJobManager done")
+
+	if err = s.initTopicClusteringInspector(storageCli); err != nil {
+		return err
+	}
+	mlog.Info(s.ctx, "init topic clustering inspector done")
 
 	s.initSegmentChangeInspector()
 	mlog.Info(s.ctx, "init segment change inspector done")
@@ -1225,6 +1232,9 @@ func (s *Server) startTaskScheduler() {
 		s.manifestIndexBackfillInspector.Start()
 	}
 	s.analyzeInspector.Start()
+	if s.topicClusteringInspector != nil {
+		s.topicClusteringInspector.Start()
+	}
 	s.segmentChangeInspector.Start()
 	// Note: externalCollectionInspector.Start() is called in startServerLoop as a goroutine
 	s.startCollectMetaMetrics(s.serverLoopCtx)
@@ -1555,6 +1565,11 @@ func (s *Server) Stop() error {
 	s.analyzeInspector.Stop()
 	mlog.Info(s.ctx, "datacoord analyze inspector stopped")
 
+	if s.topicClusteringInspector != nil {
+		s.topicClusteringInspector.Stop()
+	}
+	mlog.Info(s.ctx, "datacoord topic clustering inspector stopped")
+
 	if s.dnSessionWatcher != nil {
 		s.dnSessionWatcher.Stop()
 	}
@@ -1647,6 +1662,14 @@ func (s *Server) registerMetricsRequest() {
 		func(ctx context.Context, req *milvuspb.GetMetricsRequest, jsonReq gjson.Result) (string, error) {
 			collectionID := metricsinfo.GetCollectionIDFromRequest(jsonReq)
 			return s.indexMeta.GetIndexJSON(collectionID), nil
+		})
+
+	s.metricsRequest.RegisterMetricsRequest(metricsinfo.TopicsKey,
+		func(ctx context.Context, req *milvuspb.GetMetricsRequest, jsonReq gjson.Result) (string, error) {
+			if s.topicClusteringInspector == nil {
+				return "", merr.WrapErrServiceNotReadyMsg("topic clustering is not started")
+			}
+			return s.topicClusteringInspector.DescribeJSON(ctx, metricsinfo.GetCollectionIDFromRequest(jsonReq))
 		})
 	mlog.Info(s.ctx, "register metrics actions finished")
 }

@@ -648,3 +648,11 @@ func getTTLFieldID(schema *schemapb.CollectionSchema) int64 {
 	}
 	return -1
 }
+
+// OpenSegmentRecordReader opens a reader over the rows of a compaction
+// input segment, limited to the fields of schema. It reads every storage
+// version the compactors read.
+func OpenSegmentRecordReader(ctx context.Context, segment *datapb.CompactionSegmentBinlogs, schema *schemapb.CollectionSchema, storageConfig *indexpb.StorageConfig, opts ...storage.RwOption) (storage.RecordReader, error) {
+	reader, _, err := newCompactionSegmentRecordReader(ctx, segment, schema, storageConfig, opts...)
+	return reader, err
+}

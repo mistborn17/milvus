@@ -38,6 +38,7 @@ import (
 	"github.com/milvus-io/milvus/internal/datanode/importv3"
 	"github.com/milvus-io/milvus/internal/datanode/index"
 	pkcompaction "github.com/milvus-io/milvus/internal/datanode/pkindex/compaction"
+	"github.com/milvus-io/milvus/internal/datanode/topicclustering"
 	"github.com/milvus-io/milvus/internal/flushcommon/syncmgr"
 	"github.com/milvus-io/milvus/internal/types"
 	"github.com/milvus-io/milvus/internal/util/analyzer"
@@ -90,6 +91,7 @@ type DataNode struct {
 
 	compactionExecutor compactor.Executor
 	pkindexCompaction  *pkcompaction.Executor
+	topicClustering    *topicclustering.Executor
 
 	etcdCli *clientv3.Client
 	address string
@@ -219,6 +221,7 @@ func (node *DataNode) Init() error {
 			initError = err
 			return
 		}
+		node.initTopicClustering()
 
 		err := index.InitSegcore(serverID)
 		if err != nil {
@@ -257,6 +260,9 @@ func (node *DataNode) Start() error {
 
 		if node.pkindexCompaction != nil {
 			node.pkindexCompaction.Start()
+		}
+		if node.topicClustering != nil {
+			node.topicClustering.Start()
 		}
 
 		go node.importScheduler.Start()
@@ -332,6 +338,7 @@ func (node *DataNode) Stop() error {
 		}
 
 		node.closePKIndexCompaction()
+		node.closeTopicClustering()
 
 		if node.externalCollectionManager != nil {
 			node.externalCollectionManager.Close()

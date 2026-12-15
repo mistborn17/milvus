@@ -6,6 +6,7 @@ import (
 	datapb "github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 	indexpb "github.com/milvus-io/milvus/pkg/v3/proto/indexpb"
 	pkindexpb "github.com/milvus-io/milvus/pkg/v3/proto/pkindexpb"
+	topicclusteringpb "github.com/milvus-io/milvus/pkg/v3/proto/topicclusteringpb"
 	workerpb "github.com/milvus-io/milvus/pkg/v3/proto/workerpb"
 	taskcommon "github.com/milvus-io/milvus/pkg/v3/taskcommon"
 	mock "github.com/stretchr/testify/mock"
@@ -609,6 +610,54 @@ func (_c *MockCluster_CreateStats_Call) RunAndReturn(run func(int64, *workerpb.C
 	return _c
 }
 
+// CreateTopicClustering provides a mock function with given fields: nodeID, in, resource
+func (_m *MockCluster) CreateTopicClustering(nodeID int64, in *topicclusteringpb.Request, resource taskcommon.Resource) error {
+	ret := _m.Called(nodeID, in, resource)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateTopicClustering")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(int64, *topicclusteringpb.Request, taskcommon.Resource) error); ok {
+		r0 = rf(nodeID, in, resource)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockCluster_CreateTopicClustering_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateTopicClustering'
+type MockCluster_CreateTopicClustering_Call struct {
+	*mock.Call
+}
+
+// CreateTopicClustering is a helper method to define mock.On call
+//   - nodeID int64
+//   - in *topicclusteringpb.Request
+//   - resource taskcommon.Resource
+func (_e *MockCluster_Expecter) CreateTopicClustering(nodeID interface{}, in interface{}, resource interface{}) *MockCluster_CreateTopicClustering_Call {
+	return &MockCluster_CreateTopicClustering_Call{Call: _e.mock.On("CreateTopicClustering", nodeID, in, resource)}
+}
+
+func (_c *MockCluster_CreateTopicClustering_Call) Run(run func(nodeID int64, in *topicclusteringpb.Request, resource taskcommon.Resource)) *MockCluster_CreateTopicClustering_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(int64), args[1].(*topicclusteringpb.Request), args[2].(taskcommon.Resource))
+	})
+	return _c
+}
+
+func (_c *MockCluster_CreateTopicClustering_Call) Return(_a0 error) *MockCluster_CreateTopicClustering_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockCluster_CreateTopicClustering_Call) RunAndReturn(run func(int64, *topicclusteringpb.Request, taskcommon.Resource) error) *MockCluster_CreateTopicClustering_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // DropAnalyze provides a mock function with given fields: nodeID, taskID
 func (_m *MockCluster) DropAnalyze(nodeID int64, taskID int64) error {
 	ret := _m.Called(nodeID, taskID)
@@ -1122,6 +1171,53 @@ func (_c *MockCluster_DropStats_Call) Return(_a0 error) *MockCluster_DropStats_C
 }
 
 func (_c *MockCluster_DropStats_Call) RunAndReturn(run func(int64, int64) error) *MockCluster_DropStats_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DropTopicClustering provides a mock function with given fields: nodeID, taskID
+func (_m *MockCluster) DropTopicClustering(nodeID int64, taskID int64) error {
+	ret := _m.Called(nodeID, taskID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DropTopicClustering")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(int64, int64) error); ok {
+		r0 = rf(nodeID, taskID)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockCluster_DropTopicClustering_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DropTopicClustering'
+type MockCluster_DropTopicClustering_Call struct {
+	*mock.Call
+}
+
+// DropTopicClustering is a helper method to define mock.On call
+//   - nodeID int64
+//   - taskID int64
+func (_e *MockCluster_Expecter) DropTopicClustering(nodeID interface{}, taskID interface{}) *MockCluster_DropTopicClustering_Call {
+	return &MockCluster_DropTopicClustering_Call{Call: _e.mock.On("DropTopicClustering", nodeID, taskID)}
+}
+
+func (_c *MockCluster_DropTopicClustering_Call) Run(run func(nodeID int64, taskID int64)) *MockCluster_DropTopicClustering_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(int64), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockCluster_DropTopicClustering_Call) Return(_a0 error) *MockCluster_DropTopicClustering_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockCluster_DropTopicClustering_Call) RunAndReturn(run func(int64, int64) error) *MockCluster_DropTopicClustering_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1891,6 +1987,79 @@ func (_c *MockCluster_QueryStats_Call) Return(_a0 *workerpb.StatsResults, _a1 er
 }
 
 func (_c *MockCluster_QueryStats_Call) RunAndReturn(run func(int64, *workerpb.QueryJobsRequest) (*workerpb.StatsResults, error)) *MockCluster_QueryStats_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// QueryTopicClustering provides a mock function with given fields: nodeID, taskID
+func (_m *MockCluster) QueryTopicClustering(nodeID int64, taskID int64) (*topicclusteringpb.Result, indexpb.JobState, string, error) {
+	ret := _m.Called(nodeID, taskID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for QueryTopicClustering")
+	}
+
+	var r0 *topicclusteringpb.Result
+	var r1 indexpb.JobState
+	var r2 string
+	var r3 error
+	if rf, ok := ret.Get(0).(func(int64, int64) (*topicclusteringpb.Result, indexpb.JobState, string, error)); ok {
+		return rf(nodeID, taskID)
+	}
+	if rf, ok := ret.Get(0).(func(int64, int64) *topicclusteringpb.Result); ok {
+		r0 = rf(nodeID, taskID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*topicclusteringpb.Result)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(int64, int64) indexpb.JobState); ok {
+		r1 = rf(nodeID, taskID)
+	} else {
+		r1 = ret.Get(1).(indexpb.JobState)
+	}
+
+	if rf, ok := ret.Get(2).(func(int64, int64) string); ok {
+		r2 = rf(nodeID, taskID)
+	} else {
+		r2 = ret.Get(2).(string)
+	}
+
+	if rf, ok := ret.Get(3).(func(int64, int64) error); ok {
+		r3 = rf(nodeID, taskID)
+	} else {
+		r3 = ret.Error(3)
+	}
+
+	return r0, r1, r2, r3
+}
+
+// MockCluster_QueryTopicClustering_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'QueryTopicClustering'
+type MockCluster_QueryTopicClustering_Call struct {
+	*mock.Call
+}
+
+// QueryTopicClustering is a helper method to define mock.On call
+//   - nodeID int64
+//   - taskID int64
+func (_e *MockCluster_Expecter) QueryTopicClustering(nodeID interface{}, taskID interface{}) *MockCluster_QueryTopicClustering_Call {
+	return &MockCluster_QueryTopicClustering_Call{Call: _e.mock.On("QueryTopicClustering", nodeID, taskID)}
+}
+
+func (_c *MockCluster_QueryTopicClustering_Call) Run(run func(nodeID int64, taskID int64)) *MockCluster_QueryTopicClustering_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(int64), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockCluster_QueryTopicClustering_Call) Return(_a0 *topicclusteringpb.Result, _a1 indexpb.JobState, _a2 string, _a3 error) *MockCluster_QueryTopicClustering_Call {
+	_c.Call.Return(_a0, _a1, _a2, _a3)
+	return _c
+}
+
+func (_c *MockCluster_QueryTopicClustering_Call) RunAndReturn(run func(int64, int64) (*topicclusteringpb.Result, indexpb.JobState, string, error)) *MockCluster_QueryTopicClustering_Call {
 	_c.Call.Return(run)
 	return _c
 }

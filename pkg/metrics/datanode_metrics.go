@@ -153,6 +153,15 @@ var (
 			segmentLevelLabelName,
 		})
 
+	DataNodeTopicClusteringTaskDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Namespace: milvusNamespace,
+			Subsystem: typeutil.DataNodeRole,
+			Name:      "topic_clustering_task_duration_seconds",
+			Help:      "Wall time of topic clustering summarize and build tasks in seconds, by task type and outcome",
+			Buckets:   prometheus.ExponentialBuckets(0.5, 2, 16),
+		}, []string{TaskTypeLabel, statusLabelName})
+
 	DataNodeCompactionLatency = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Namespace: milvusNamespace,
@@ -536,6 +545,7 @@ func registerDataNodeOnce(registry *prometheus.Registry) {
 	registry.MustRegister(DataNodeWriteDataCount)
 	// compaction related
 	registry.MustRegister(DataNodeCompactionLatency)
+	registry.MustRegister(DataNodeTopicClusteringTaskDuration)
 	registry.MustRegister(DataNodeCompactionLatencyInQueue)
 	registry.MustRegister(DataNodeCompactionDeleteCount)
 	registry.MustRegister(DataNodeCompactionMissingDeleteCount)

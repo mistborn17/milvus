@@ -33,6 +33,7 @@ import (
 	"github.com/milvus-io/milvus/internal/util/function/validator"
 	"github.com/milvus-io/milvus/internal/util/indexparamcheck"
 	"github.com/milvus-io/milvus/internal/util/schemautil"
+	"github.com/milvus-io/milvus/internal/util/topicclustering"
 	"github.com/milvus-io/milvus/pkg/v3/common"
 	"github.com/milvus-io/milvus/pkg/v3/mlog"
 	"github.com/milvus-io/milvus/pkg/v3/proto/indexpb"
@@ -565,6 +566,10 @@ func (t *CreateCollectionTask) PreExecute(ctx context.Context) error {
 	}
 
 	if err := t.validateTTL(); err != nil {
+		return err
+	}
+
+	if err := topicclustering.ValidateCollection(t.schema, funcutil.KeyValuePair2Map(t.GetProperties())); err != nil {
 		return err
 	}
 
@@ -2415,6 +2420,11 @@ func (t *AlterCollectionTask) PreExecute(ctx context.Context) error {
 				return merr.WrapErrCollectionLoaded(t.CollectionName, "can not delete %s properties if collection loaded", key)
 			}
 		}
+	}
+
+	if err := topicclustering.ValidateChange(collSchema.CollectionSchema, funcutil.KeyValuePair2Map(collSchema.GetProperties()),
+		funcutil.KeyValuePair2Map(t.GetProperties()), t.GetDeleteKeys()); err != nil {
+		return err
 	}
 
 	isPartitionKeyMode := collSchema.IsPartitionKeyCollection()
