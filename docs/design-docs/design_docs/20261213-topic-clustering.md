@@ -67,6 +67,23 @@ level can have fewer topics than asked when the data under a parent does not
 support that many. Limits: at most 4 levels, 2 to 4096 topics per level, at
 most 2^20 leaf topics.
 
+```mermaid
+flowchart TD
+    C["Collection<br/>every vector of the field"]
+    C --> A["Topic 1"]
+    C --> B["Topic 2"]
+    C --> D["Topic 3"]
+    A --> A1["Topic 1.1"]
+    A --> A2["Topic 1.2"]
+    B --> B1["Topic 2.1"]
+    B --> B2["Topic 2.2"]
+    D --> D1["Topic 3.1"]
+```
+
+*`levels = 3,2`: three top-level topics, each split into up to two
+subtopics. Topic 3 got one subtopic because its data did not support two.
+Every topic records its centroid, vector count and mean distance.*
+
 Changing `levels` triggers a rebuild from the existing segment summaries.
 Changing `field`, or the metric of the field's index, summarizes every segment
 again first. Setting `enabled` to `false` stops all work for the collection;
@@ -115,20 +132,33 @@ them with each task, so every DataNode uses the same values.
 
 ### Overview
 
-```
- flushed segments                 DataNodes (parallel)                 DataNode (one task)
- ┌──────────┐   summarize task    ┌──────────────────────┐
- │ seg 1..k │ ──────────────────▶ │ mini-batch k-means   │──▶ summary per segment
- └──────────┘                     │ per segment          │    (mean, count, SSE
- ┌──────────┐   summarize task    ├──────────────────────┤     per local centroid)
- │ seg k..m │ ──────────────────▶ │ ... + drift score of │──▶      │
- └──────────┘                     │ new segments         │         ▼
-                                  └──────────────────────┘   build task: weighted
-                                                             hierarchical k-means
-                                                             over all summaries
-                                                                   │
-                                                                   ▼
-                                                             hierarchy.json
+```mermaid
+flowchart LR
+    subgraph DC["DataCoord"]
+        I["TopicClusteringInspector<br/>every checkInterval"]
+    end
+    subgraph DNs["DataNodes, in parallel"]
+        S1["summarize task<br/>segments 1..k"]
+        S2["summarize task<br/>segments k..m"]
+        B["build task<br/>weighted hierarchical k-means"]
+    end
+    subgraph OS["Object storage"]
+        BL[("segment binlogs")]
+        SUM[("one summary per segment<br/>mean, count, SSE per point")]
+        H[("hierarchy.json")]
+    end
+    P["Proxy<br/>GET /_dc/topics"]
+    I -- plans --> S1
+    I -- plans --> S2
+    I -- plans --> B
+    BL -- read once --> S1
+    BL -- read once --> S2
+    S1 -- writes --> SUM
+    S2 -- writes --> SUM
+    S1 -. drift score of new segments .-> I
+    SUM -- reads, no vectors --> B
+    B -- writes --> H
+    H --> P
 ```
 
 Each segment is read once in its life, by a summarize task that runs next to
@@ -141,6 +171,27 @@ which are about `rowsPerPoint` times smaller than the vectors.
 Pure Go, storage agnostic. Vectors are streamed through a `VectorSource`
 (`Dim()`, `Scan(ctx, fn)`), which may be scanned several times, so the engine
 never holds a segment in memory.
+
+```mermaid
+flowchart LR
+    subgraph SUMM["Summarize, once per segment"]
+        direction TB
+        R["segment<br/>n vectors"] --> K["k-means++ seeds<br/>on a sample"]
+        K --> MB["mini-batch k-means<br/>epochs passes"]
+        MB --> F["final pass<br/>mean, count, SSE per point"]
+        F --> PT["summary<br/>p = n / rowsPerPoint points"]
+    end
+    subgraph BUILD["Build, from all summaries"]
+        direction TB
+        ALL["points of every segment<br/>weighted by count"] --> L1["weighted k-means<br/>level 1"]
+        L1 --> L2["weighted k-means<br/>inside each parent, level 2..L"]
+        L2 --> RT["route points to leaves<br/>counts, mean distances, baseline"]
+    end
+    PT --> ALL
+```
+
+*A segment is read once and reduced to `p` weighted points. Builds,
+rebuilds and changes of levels then work on the points alone.*
 
 **Summarize (per segment).** `Summarize` reduces one segment to `p` weighted
 points, `p = rows / rowsPerPoint` clamped to 2..4096:
@@ -233,6 +284,26 @@ A new inspector, started with the other DataCoord inspectors, runs every
    for rebuild; otherwise the scored segments become covered. The score is
    published as a metric either way.
 
+The life of one collection's topics:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Summarizing: topic_clustering.enabled
+    Summarizing --> Building: every segment has a summary
+    Building --> Current: hierarchy and meta saved
+    Current --> Scoring: new segments flushed
+    Scoring --> Current: drift at or below drift_ratio
+    Scoring --> RebuildPending: drift above drift_ratio
+    RebuildPending --> Building: minRebuildInterval passed
+    Current --> Building: levels changed
+    Current --> Summarizing: field or metric changed
+    Current --> [*]: disabled or collection dropped
+    note left of Scoring
+        New segments are summarized and scored in the same task.
+        Scores add up until minDriftSamples vectors.
+    end note
+```
+
 Summaries are stored per summary key (`field/metric/dim`). The levels are
 not part of the key, so a change of levels rebuilds from the same summaries.
 A new key removes the old summaries once no task of the collection runs.
@@ -267,6 +338,31 @@ The DataNode keeps a finished or failed task until DataCoord drops it, or
 for 30 minutes without a query, so a DataCoord that restarted does not leave
 tasks behind. A task that DataCoord sends again with a new version replaces
 the earlier attempt.
+
+One round, end to end:
+
+```mermaid
+sequenceDiagram
+    participant DC as DataCoord inspector
+    participant E as etcd
+    participant SCH as Task scheduler
+    participant DN as DataNode
+    participant OS as Object storage
+    DC->>E: read TopicClusteringInfo
+    DC->>SCH: summarize tasks, up to summarizeTaskRows each
+    SCH->>DN: run on free slots
+    DN->>OS: read binlogs of the segments
+    DN->>OS: write one summary per segment
+    DN-->>DC: vector count and distance sum of scored segments
+    DC->>E: save summarized segments and pending drift
+    Note over DC: every segment has a summary
+    DC->>SCH: build task
+    SCH->>DN: run
+    DN->>OS: read summaries
+    DN->>OS: write hierarchy.json
+    DN-->>DC: topics and baseline distance
+    DC->>E: new version becomes current, one write
+```
 
 ### Persistence
 
