@@ -394,6 +394,96 @@ TEST(SpfreshEngine, FilterExcludesIds) {
               0.85);
 }
 
+TEST(SpfreshEngine, FilterKeepsProbingUntilKPass) {
+    const int64_t dim = 16, n = 20000, k = 10;
+    auto data = MakeBlobs(n, dim, 40, 21);
+    SpfreshIndex index(SmallParams(dim, Metric::L2));
+    index.Build(data.data(), n);
+    const float* q = data.data() + 5 * dim;
+    // Only vectors far from the query pass, so the nearest postings hold
+    // none of them. 5% pass in total, too many for the direct scan.
+    std::vector<std::pair<float, int64_t>> by_dist;
+    for (int64_t i = 0; i < n; ++i) {
+        by_dist.emplace_back(
+            Distance(Metric::L2, data.data() + i * dim, q, dim), i);
+    }
+    std::sort(by_dist.begin(), by_dist.end());
+    std::vector<bool> pass(n, false);
+    for (int64_t i = n / 2; i < n; i += 10) {
+        pass[by_dist[i].second] = true;
+    }
+    auto keep = [&](int64_t id) { return static_cast<bool>(pass[id]); };
+    IdFilter filter = [&](int64_t id) { return !keep(id); };
+    std::vector<int64_t> ids(k);
+    std::vector<float> dist(k);
+    index.Search(q, k, 1, &filter, ids.data(), dist.data());
+    auto truth = BruteForce(Metric::L2, data, dim, q, k, keep);
+    std::unordered_set<int64_t> truth_set(truth.begin(), truth.end());
+    int64_t hit = 0;
+    for (int64_t id : ids) {
+        ASSERT_GE(id, 0) << "result list was not filled";
+        EXPECT_TRUE(keep(id));
+        hit += truth_set.count(id);
+    }
+    EXPECT_GE(hit, 7);
+
+    // Deletes that empty the probed postings are handled the same way.
+    for (int64_t i = 0; i < n / 2; ++i) {
+        index.Delete(by_dist[i].second);
+    }
+    index.Search(q, k, 1, nullptr, ids.data(), dist.data());
+    for (int64_t id : ids) {
+        ASSERT_GE(id, 0) << "result list was not filled after deletes";
+        EXPECT_FALSE(index.IsDeleted(id));
+    }
+}
+
+TEST(SpfreshEngine, VerySelectiveFilterIsExact) {
+    const int64_t dim = 16, n = 20000, k = 10;
+    auto data = MakeBlobs(n, dim, 40, 22);
+    for (Metric metric : {Metric::L2, Metric::IP, Metric::COSINE}) {
+        SpfreshIndex index(SmallParams(dim, metric));
+        index.Build(data.data(), n);
+        // 0.1% pass, spread over every cluster.
+        auto keep = [](int64_t id) { return id % 1000 == 7; };
+        index.Delete(1007);
+        auto keep_live = [&](int64_t id) { return keep(id) && id != 1007; };
+        IdFilter filter = [&](int64_t id) { return !keep(id); };
+        auto queries = MakeBlobs(20, dim, 40, 22, 1.5f);
+        std::vector<int64_t> ids(k);
+        std::vector<float> dist(k);
+        for (int64_t i = 0; i < 20; ++i) {
+            const float* q = queries.data() + i * dim;
+            index.Search(q, k, 4, &filter, ids.data(), dist.data());
+            auto truth = BruteForce(metric, data, dim, q, k, keep_live);
+            ASSERT_EQ(truth.size(), static_cast<size_t>(k));
+            EXPECT_EQ(std::vector<int64_t>(ids.begin(), ids.end()), truth)
+                << "query " << i;
+        }
+        // Range search over the same filter returns every passing vector in
+        // range, not only those in the probed postings.
+        const float* q = queries.data();
+        std::vector<float> all;
+        for (int64_t i = 0; i < n; ++i) {
+            if (keep_live(i)) {
+                all.push_back(Distance(metric, data.data() + i * dim, q, dim));
+            }
+        }
+        std::sort(all.begin(), all.end());
+        const bool larger = LargerIsCloser(metric);
+        const float radius = larger ? all[all.size() - 6] : all[5];
+        size_t expected = 0;
+        for (float d : all) {
+            expected += larger ? (d > radius) : (d < radius);
+        }
+        auto hits = index.RangeSearch(q, radius, std::nullopt, 4, &filter);
+        EXPECT_EQ(hits.size(), expected);
+        for (const auto& h : hits) {
+            EXPECT_TRUE(keep_live(h.id));
+        }
+    }
+}
+
 TEST(SpfreshEngine, RangeSearchRespectsBounds) {
     const int64_t dim = 16, n = 3000;
     auto data = MakeBlobs(n, dim, 15, 10);

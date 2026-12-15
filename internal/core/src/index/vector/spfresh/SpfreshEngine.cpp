@@ -840,6 +840,45 @@ SpfreshIndex::IsDeleted(int64_t id) const {
     return (VersionOf(id).load(std::memory_order_acquire) & kDeletedBit) != 0;
 }
 
+namespace {
+// Ids sampled to estimate how many vectors a filter lets through.
+constexpr int64_t kFilterSample = 1024;
+}  // namespace
+
+bool
+SpfreshIndex::PreferExactScan(const IdFilter& filter, int64_t nprobe) const {
+    const int64_t n = count_.load(std::memory_order_acquire);
+    const int64_t budget =
+        nprobe * static_cast<int64_t>(params_.posting_size_limit);
+    if (n <= budget) {
+        return true;
+    }
+    const int64_t samples = std::min(n, kFilterSample);
+    const int64_t stride = n / samples;
+    int64_t passing = 0;
+    for (int64_t i = 0; i < samples; ++i) {
+        if (!filter(i * stride + stride / 2)) {
+            ++passing;
+        }
+    }
+    return passing * n / samples <= budget;
+}
+
+template <typename Visit>
+void
+SpfreshIndex::ForEachPassing(const IdFilter& filter, Visit&& visit) const {
+    const int64_t n = count_.load(std::memory_order_acquire);
+    for (int64_t id = 0; id < n; ++id) {
+        if (VersionOf(id).load(std::memory_order_acquire) & kDeletedBit) {
+            continue;
+        }
+        if (filter(id)) {
+            continue;
+        }
+        visit(id);
+    }
+}
+
 void
 SpfreshIndex::Search(const float* query,
                      int64_t k,
@@ -864,44 +903,70 @@ SpfreshIndex::Search(const float* query,
     // Max-heap on score keeps the best k.
     std::vector<std::pair<float, int64_t>> heap;
     heap.reserve(k + 1);
+    auto offer = [&](int64_t id) {
+        const float s = ScoreToId(q.data(), id);
+        if (static_cast<int64_t>(heap.size()) < k) {
+            heap.emplace_back(s, id);
+            std::push_heap(heap.begin(), heap.end());
+        } else if (s < heap.front().first) {
+            std::pop_heap(heap.begin(), heap.end());
+            heap.back() = {s, id};
+            std::push_heap(heap.begin(), heap.end());
+        }
+    };
     {
         std::shared_lock<std::shared_mutex> lock(structure_mu_);
-        const auto probes =
-            NearestPostingsLocked(q.data(), static_cast<size_t>(nprobe));
-        std::unordered_set<uint32_t> visited;
-        visited.reserve(probes.size() * params_.posting_size_limit);
-        for (const auto& probe : probes) {
-            const auto& posting = slots_[probe.second];
-            size_t stale = 0;
-            size_t size;
-            {
-                std::lock_guard<std::mutex> plock(posting->mu);
-                size = posting->entries.size();
-                for (const Entry& e : posting->entries) {
-                    if (!IsLive(e)) {
-                        ++stale;
-                        continue;
-                    }
-                    if (!visited.insert(e.id).second) {
-                        continue;
-                    }
-                    if (filter != nullptr && (*filter)(e.id)) {
-                        continue;
-                    }
-                    const float s = ScoreToId(q.data(), e.id);
-                    if (static_cast<int64_t>(heap.size()) < k) {
-                        heap.emplace_back(s, e.id);
-                        std::push_heap(heap.begin(), heap.end());
-                    } else if (s < heap.front().first) {
-                        std::pop_heap(heap.begin(), heap.end());
-                        heap.back() = {s, e.id};
-                        std::push_heap(heap.begin(), heap.end());
+        if (filter != nullptr && PreferExactScan(*filter, nprobe)) {
+            // Few vectors pass: scoring them directly is exact and cheaper
+            // than reading postings that are mostly filtered out.
+            ForEachPassing(*filter, offer);
+        } else {
+            std::unordered_set<uint32_t> visited;
+            visited.reserve(static_cast<size_t>(nprobe) *
+                            params_.posting_size_limit);
+            auto scan = [&](const std::pair<float, uint32_t>& probe) {
+                const auto& posting = slots_[probe.second];
+                size_t stale = 0;
+                size_t size;
+                {
+                    std::lock_guard<std::mutex> plock(posting->mu);
+                    size = posting->entries.size();
+                    for (const Entry& e : posting->entries) {
+                        if (!IsLive(e)) {
+                            ++stale;
+                            continue;
+                        }
+                        if (!visited.insert(e.id).second) {
+                            continue;
+                        }
+                        if (filter != nullptr && (*filter)(e.id)) {
+                            continue;
+                        }
+                        offer(e.id);
                     }
                 }
-            }
-            // A posting that is mostly stale is cleaned up in the background.
-            if (stale >= 8 && stale * 2 > size) {
-                Enqueue(JobType::kSplitOrGc, probe.second, posting->uid);
+                // A posting that is mostly stale is cleaned up in the
+                // background.
+                if (stale >= 8 && stale * 2 > size) {
+                    Enqueue(JobType::kSplitOrGc, probe.second, posting->uid);
+                }
+            };
+            // Probe the nprobe nearest postings. When a filter or deletes
+            // leave fewer than k results, widen to the next nearest postings
+            // until k are found or every posting has been read.
+            size_t want = static_cast<size_t>(nprobe);
+            size_t done = 0;
+            while (true) {
+                const auto probes = NearestPostingsLocked(q.data(), want);
+                for (size_t i = done; i < probes.size(); ++i) {
+                    scan(probes[i]);
+                }
+                const bool exhausted = probes.size() < want;
+                done = probes.size();
+                if (static_cast<int64_t>(heap.size()) >= k || exhausted) {
+                    break;
+                }
+                want *= 2;
             }
         }
     }
@@ -931,24 +996,31 @@ SpfreshIndex::RangeSearch(const float* query,
         return dist < radius && (!range_filter || dist >= *range_filter);
     };
     std::vector<RangeHit> hits;
+    auto offer = [&](int64_t id) {
+        const float dist = ToDistance(ScoreToId(q.data(), id));
+        if (in_range(dist)) {
+            hits.push_back({id, dist});
+        }
+    };
     {
         std::shared_lock<std::shared_mutex> lock(structure_mu_);
-        const auto probes =
-            NearestPostingsLocked(q.data(), static_cast<size_t>(nprobe));
-        std::unordered_set<uint32_t> visited;
-        for (const auto& probe : probes) {
-            const auto& posting = slots_[probe.second];
-            std::lock_guard<std::mutex> plock(posting->mu);
-            for (const Entry& e : posting->entries) {
-                if (!IsLive(e) || !visited.insert(e.id).second) {
-                    continue;
-                }
-                if (filter != nullptr && (*filter)(e.id)) {
-                    continue;
-                }
-                const float dist = ToDistance(ScoreToId(q.data(), e.id));
-                if (in_range(dist)) {
-                    hits.push_back({e.id, dist});
+        if (filter != nullptr && PreferExactScan(*filter, nprobe)) {
+            ForEachPassing(*filter, offer);
+        } else {
+            const auto probes =
+                NearestPostingsLocked(q.data(), static_cast<size_t>(nprobe));
+            std::unordered_set<uint32_t> visited;
+            for (const auto& probe : probes) {
+                const auto& posting = slots_[probe.second];
+                std::lock_guard<std::mutex> plock(posting->mu);
+                for (const Entry& e : posting->entries) {
+                    if (!IsLive(e) || !visited.insert(e.id).second) {
+                        continue;
+                    }
+                    if (filter != nullptr && (*filter)(e.id)) {
+                        continue;
+                    }
+                    offer(e.id);
                 }
             }
         }
