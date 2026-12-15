@@ -177,6 +177,14 @@ class SpfreshIndex {
     // Top-k search over the `nprobe` nearest postings (nprobe <= 0 uses the
     // default). Writes k ids and distances; missing results are id -1 with
     // the worst distance for the metric. Thread safe.
+    //
+    // Filters: when the probed postings hold fewer than k vectors that pass
+    // `filter`, the search keeps probing the next nearest postings until k
+    // pass or every posting has been read, so results are only short when
+    // fewer than k live vectors pass at all. When a sample of ids shows that
+    // fewer vectors pass than nprobe postings would hold, the search skips
+    // the postings and scores every passing vector directly, which is exact
+    // and cheaper than probing.
     void
     Search(const float* query,
            int64_t k,
@@ -188,7 +196,9 @@ class SpfreshIndex {
     // Returns the vectors in the probed postings whose distance lies in the
     // range. For L2: range_filter <= d < radius. For IP and COSINE:
     // radius < d <= range_filter. A missing range_filter means no second
-    // bound. Results are sorted closest first. Thread safe.
+    // bound. Results are sorted closest first. With a filter that few
+    // vectors pass, every passing vector is checked directly, as in Search.
+    // Thread safe.
     std::vector<RangeHit>
     RangeSearch(const float* query,
                 float radius,
@@ -340,6 +350,17 @@ class SpfreshIndex {
     Reinsert(int64_t id);
     bool
     IsLive(const Entry& e) const;
+
+    // ---- filtered search ----
+    // True when a sample of ids suggests that fewer vectors pass `filter`
+    // than `nprobe` postings would hold, so scoring the passing vectors
+    // directly is cheaper than probing.
+    bool
+    PreferExactScan(const IdFilter& filter, int64_t nprobe) const;
+    // Calls `visit(id)` for every live vector that passes `filter`.
+    template <typename Visit>
+    void
+    ForEachPassing(const IdFilter& filter, Visit&& visit) const;
 
     // ---- clustering ----
     // Balanced 2-means over prepared vectors of `ids`. Returns the two
