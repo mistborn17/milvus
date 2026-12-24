@@ -39,10 +39,29 @@ type searchIteratorOption struct {
 	iteratorLimit int64
 }
 
+// SearchOption returns a copy of the search option with the iterator batch
+// size applied. The receiver is left unchanged, so one option can be passed to
+// several SearchIterator calls, including concurrent ones, and each iterator
+// keeps its own pagination state.
 func (opt *searchIteratorOption) SearchOption() *searchOption {
-	opt.annRequest.topK = opt.batchSize
-	opt.WithSearchParam(IteratorSearchBatchSizeKey, fmt.Sprintf("%d", opt.batchSize))
-	return opt.searchOption
+	so := opt.searchOption.clone()
+	so.annRequest.topK = opt.batchSize
+	so.annRequest.searchParam[IteratorSearchBatchSizeKey] = fmt.Sprintf("%d", opt.batchSize)
+	return so
+}
+
+// clone returns a copy of the search option whose AnnRequest and search params
+// can be changed without touching the original. Other fields are shared as is:
+// slices and template params are never written through a built request.
+func (opt *searchOption) clone() *searchOption {
+	so := *opt
+	ann := *opt.annRequest
+	ann.searchParam = make(map[string]string, len(opt.annRequest.searchParam)+1)
+	for k, v := range opt.annRequest.searchParam {
+		ann.searchParam[k] = v
+	}
+	so.annRequest = &ann
+	return &so
 }
 
 func (opt *searchIteratorOption) Limit() int64 {

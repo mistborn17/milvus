@@ -426,6 +426,204 @@ func (s *SearchIteratorSuite) TestNextClearsStaleCursorOnEmptyCursorResponse() {
 	s.ErrorIs(err, io.EOF)
 }
 
+// TestReusedOptionKeepsIteratorsIndependent creates two iterators from one
+// option and checks that neither sees the other's collection id or
+// continuation, and that the caller's option is left unchanged.
+func (s *SearchIteratorSuite) TestReusedOptionKeepsIteratorsIndependent() {
+	ctx := context.Background()
+	collectionName := fmt.Sprintf("coll_%s", s.randString(6))
+
+	makeResp := func(ids []int64, token string, lastBound float32, cursor string) *milvuspb.SearchResults {
+		scores := make([]float32, len(ids))
+		for i := range scores {
+			scores[i] = lastBound
+		}
+		return &milvuspb.SearchResults{
+			Status: merr.Success(),
+			Results: &schemapb.SearchResultData{
+				NumQueries: 1,
+				TopK:       int64(len(ids)),
+				FieldsData: []*schemapb.FieldData{s.getInt64FieldData("ID", ids)},
+				Ids:        &schemapb.IDs{IdField: &schemapb.IDs_IntId{IntId: &schemapb.LongArray{Data: ids}}},
+				Scores:     scores,
+				Topks:      []int64{int64(len(ids))},
+				Recalls:    []float32{1.0},
+				SearchIteratorV2Results: &schemapb.SearchIteratorV2Results{
+					Token:     token,
+					LastBound: lastBound,
+					Cursor:    cursor,
+				},
+			},
+		}
+	}
+	// expectFresh checks a request that must not carry any continuation
+	expectFresh := func(sr *milvuspb.SearchRequest, collectionID string) {
+		params := entity.KvPairsMap(sr.GetSearchParams())
+		s.Equal(collectionID, params[CollectionIDKey])
+		s.NotContains(params, IteratorSearchIDKey)
+		s.NotContains(params, IteratorSearchLastBoundKey)
+		s.NotContains(params, IteratorSearchCursorKey)
+	}
+
+	opt := NewSearchIteratorOption(collectionName, entity.FloatVector(make([]float32, 128))).
+		WithANNSField("Vector").
+		WithBatchSize(2)
+	before, err := opt.SearchOption().Request()
+	s.Require().NoError(err)
+
+	// iterator A: describe, probe, first page
+	s.mock.EXPECT().DescribeCollection(mock.Anything, mock.Anything).Return(&milvuspb.DescribeCollectionResponse{
+		CollectionID: 1,
+		Schema:       s.schema.ProtoMessage(),
+	}, nil).Once()
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		expectFresh(sr, "1")
+		params := entity.KvPairsMap(sr.GetSearchParams())
+		s.Equal("1", params[spTopK])
+		s.Equal("1", params[IteratorSearchBatchSizeKey])
+		return makeResp([]int64{10}, "token-a", 0.1, ""), nil
+	}).Once()
+	iterA, err := s.client.SearchIterator(ctx, opt)
+	s.Require().NoError(err)
+
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		expectFresh(sr, "1")
+		params := entity.KvPairsMap(sr.GetSearchParams())
+		s.Equal("2", params[spTopK])
+		s.Equal("2", params[IteratorSearchBatchSizeKey])
+		return makeResp([]int64{10, 11}, "token-a", 0.5, "cursor-a"), nil
+	}).Once()
+	rs, err := iterA.Next(ctx)
+	s.Require().NoError(err)
+	s.EqualValues(2, rs.IDs.Len())
+
+	// iterator B from the same option must start from the beginning. Its
+	// collection gets another id, so a leaked collection id would show.
+	s.mock.EXPECT().DescribeCollection(mock.Anything, mock.Anything).Return(&milvuspb.DescribeCollectionResponse{
+		CollectionID: 2,
+		Schema:       s.schema.ProtoMessage(),
+	}, nil).Once()
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		expectFresh(sr, "2")
+		return makeResp([]int64{20}, "token-b", 0.1, ""), nil
+	}).Once()
+	iterB, err := s.client.SearchIterator(ctx, opt)
+	s.Require().NoError(err)
+
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		expectFresh(sr, "2")
+		return makeResp([]int64{21, 22}, "token-b", 0.75, "cursor-b"), nil
+	}).Once()
+	rs, err = iterB.Next(ctx)
+	s.Require().NoError(err)
+	s.EqualValues(2, rs.IDs.Len())
+
+	// A resumes from its own continuation, not B's
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		params := entity.KvPairsMap(sr.GetSearchParams())
+		s.Equal("1", params[CollectionIDKey])
+		s.Equal("token-a", params[IteratorSearchIDKey])
+		s.Equal("0.5", params[IteratorSearchLastBoundKey])
+		s.Equal("cursor-a", params[IteratorSearchCursorKey])
+		return makeResp([]int64{}, "token-a", 0.5, ""), nil
+	}).Once()
+	_, err = iterA.Next(ctx)
+	s.ErrorIs(err, io.EOF)
+
+	// B resumes from its own continuation
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		params := entity.KvPairsMap(sr.GetSearchParams())
+		s.Equal("2", params[CollectionIDKey])
+		s.Equal("token-b", params[IteratorSearchIDKey])
+		s.Equal("0.75", params[IteratorSearchLastBoundKey])
+		s.Equal("cursor-b", params[IteratorSearchCursorKey])
+		return makeResp([]int64{}, "token-b", 0.75, ""), nil
+	}).Once()
+	_, err = iterB.Next(ctx)
+	s.ErrorIs(err, io.EOF)
+
+	// the caller's option builds the same request as before iterating
+	after, err := opt.SearchOption().Request()
+	s.Require().NoError(err)
+	s.Equal(entity.KvPairsMap(before.GetSearchParams()), entity.KvPairsMap(after.GetSearchParams()))
+	s.NotContains(opt.annRequest.searchParam, CollectionIDKey)
+	s.NotContains(opt.annRequest.searchParam, IteratorSearchIDKey)
+	s.NotContains(opt.annRequest.searchParam, IteratorSearchBatchSizeKey)
+	s.Equal(1000, opt.annRequest.topK)
+}
+
+// TestCallerContinuationUsedUntilFirstPage checks that a continuation the
+// caller sets on the option is sent until the server returns one, and that the
+// server's continuation then replaces it.
+func (s *SearchIteratorSuite) TestCallerContinuationUsedUntilFirstPage() {
+	ctx := context.Background()
+	collectionName := fmt.Sprintf("coll_%s", s.randString(6))
+
+	makeResp := func(ids []int64, token string, lastBound float32, cursor string) *milvuspb.SearchResults {
+		return &milvuspb.SearchResults{
+			Status: merr.Success(),
+			Results: &schemapb.SearchResultData{
+				NumQueries: 1,
+				TopK:       int64(len(ids)),
+				FieldsData: []*schemapb.FieldData{s.getInt64FieldData("ID", ids)},
+				Ids:        &schemapb.IDs{IdField: &schemapb.IDs_IntId{IntId: &schemapb.LongArray{Data: ids}}},
+				Scores:     make([]float32, len(ids)),
+				Topks:      []int64{int64(len(ids))},
+				Recalls:    []float32{1.0},
+				SearchIteratorV2Results: &schemapb.SearchIteratorV2Results{
+					Token:     token,
+					LastBound: lastBound,
+					Cursor:    cursor,
+				},
+			},
+		}
+	}
+
+	opt := NewSearchIteratorOption(collectionName, entity.FloatVector(make([]float32, 128))).
+		WithSearchParam(IteratorSearchIDKey, "caller-token").
+		WithSearchParam(IteratorSearchLastBoundKey, "0.3").
+		WithSearchParam(IteratorSearchCursorKey, "caller-cursor")
+
+	s.mock.EXPECT().DescribeCollection(mock.Anything, mock.Anything).Return(&milvuspb.DescribeCollectionResponse{
+		CollectionID: 1,
+		Schema:       s.schema.ProtoMessage(),
+	}, nil).Once()
+	expectCaller := func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		params := entity.KvPairsMap(sr.GetSearchParams())
+		s.Equal("caller-token", params[IteratorSearchIDKey])
+		s.Equal("0.3", params[IteratorSearchLastBoundKey])
+		s.Equal("caller-cursor", params[IteratorSearchCursorKey])
+		return makeResp([]int64{1}, "server-token", 0.4, ""), nil
+	}
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(expectCaller).Once()
+	iter, err := s.client.SearchIterator(ctx, opt)
+	s.Require().NoError(err)
+
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(expectCaller).Once()
+	_, err = iter.Next(ctx)
+	s.Require().NoError(err)
+
+	// the server returned no cursor, so the caller's cursor is dropped
+	s.mock.EXPECT().Search(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, sr *milvuspb.SearchRequest) (*milvuspb.SearchResults, error) {
+		params := entity.KvPairsMap(sr.GetSearchParams())
+		s.Equal("server-token", params[IteratorSearchIDKey])
+		s.Equal("0.4", params[IteratorSearchLastBoundKey])
+		s.NotContains(params, IteratorSearchCursorKey)
+		for _, key := range []string{IteratorSearchIDKey, IteratorSearchLastBoundKey, CollectionIDKey} {
+			count := 0
+			for _, kv := range sr.GetSearchParams() {
+				if kv.GetKey() == key {
+					count++
+				}
+			}
+			s.Equal(1, count, key)
+		}
+		return makeResp([]int64{}, "server-token", 0.4, ""), nil
+	}).Once()
+	_, err = iter.Next(ctx)
+	s.ErrorIs(err, io.EOF)
+}
+
 func (s *SearchIteratorSuite) TestNextWithLimit() {
 	ctx := context.Background()
 	collectionName := fmt.Sprintf("coll_%s", s.randString(6))

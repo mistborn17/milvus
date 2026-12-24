@@ -67,6 +67,63 @@ type searchIteratorV2 struct {
 	// first page. It is pinned as the guarantee_timestamp for all subsequent
 	// pages so every batch reads from the same data snapshot.
 	sessionTs uint64
+
+	// collectionID and the continuation below belong to this iterator. They
+	// are applied to each outgoing request and never written back into the
+	// caller's option, so iterators created from the same option do not share
+	// a position.
+	collectionID string
+	// hasContinuation is set once a page response has returned a continuation.
+	// Until then, the caller's own search params are sent unchanged.
+	hasContinuation bool
+	token           string
+	lastBound       string
+	cursor          string
+}
+
+// request builds a search request from the iterator option and applies this
+// iterator's collection id and continuation to it.
+func (it *searchIteratorV2) request() (*milvuspb.SearchRequest, error) {
+	req, err := it.option.SearchOption().Request()
+	if err != nil {
+		return nil, err
+	}
+	// pin the request to the database captured at iterator creation, matching
+	// the direct Search path, so a concurrent UseDatabase cannot route the
+	// pages to another database
+	req.DbName = it.db
+
+	if it.collectionID != "" {
+		req.SearchParams = setSearchParam(req.SearchParams, CollectionIDKey, it.collectionID)
+	}
+	if it.hasContinuation {
+		req.SearchParams = setSearchParam(req.SearchParams, IteratorSearchIDKey, it.token)
+		req.SearchParams = setSearchParam(req.SearchParams, IteratorSearchLastBoundKey, it.lastBound)
+		if it.cursor != "" {
+			req.SearchParams = setSearchParam(req.SearchParams, IteratorSearchCursorKey, it.cursor)
+		} else {
+			req.SearchParams = removeSearchParam(req.SearchParams, IteratorSearchCursorKey)
+		}
+	}
+	return req, nil
+}
+
+// setSearchParam sets key to value in params, replacing an existing entry.
+func setSearchParam(params []*commonpb.KeyValuePair, key, value string) []*commonpb.KeyValuePair {
+	params = removeSearchParam(params, key)
+	return append(params, &commonpb.KeyValuePair{Key: key, Value: value})
+}
+
+// removeSearchParam returns params without any entry for key. The input slice
+// is not modified.
+func removeSearchParam(params []*commonpb.KeyValuePair, key string) []*commonpb.KeyValuePair {
+	result := make([]*commonpb.KeyValuePair, 0, len(params)+1)
+	for _, kv := range params {
+		if kv.GetKey() != key {
+			result = append(result, kv)
+		}
+	}
+	return result
 }
 
 func (it *searchIteratorV2) Next(ctx context.Context) (ResultSet, error) {
@@ -92,15 +149,10 @@ func (it *searchIteratorV2) Next(ctx context.Context) (ResultSet, error) {
 }
 
 func (it *searchIteratorV2) next(ctx context.Context) (ResultSet, error) {
-	opt := it.option.SearchOption()
-	req, err := opt.Request()
+	req, err := it.request()
 	if err != nil {
 		return ResultSet{}, err
 	}
-	// pin the request to the database captured at iterator creation, matching
-	// the direct Search path, so a concurrent UseDatabase cannot route the
-	// pages to another database
-	req.DbName = it.db
 
 	// pin the server-provided session timestamp once the first page has
 	// established the snapshot, so every subsequent page reads the same MVCC
@@ -123,13 +175,10 @@ func (it *searchIteratorV2) next(ctx context.Context) (ResultSet, error) {
 		}
 
 		iteratorInfo := resp.GetResults().GetSearchIteratorV2Results()
-		opt.annRequest.WithSearchParam(IteratorSearchIDKey, iteratorInfo.GetToken())
-		opt.annRequest.WithSearchParam(IteratorSearchLastBoundKey, fmt.Sprintf("%v", iteratorInfo.GetLastBound()))
-		if cursor := iteratorInfo.GetCursor(); cursor != "" {
-			opt.annRequest.WithSearchParam(IteratorSearchCursorKey, cursor)
-		} else {
-			delete(opt.annRequest.searchParam, IteratorSearchCursorKey)
-		}
+		it.hasContinuation = true
+		it.token = iteratorInfo.GetToken()
+		it.lastBound = fmt.Sprintf("%v", iteratorInfo.GetLastBound())
+		it.cursor = iteratorInfo.GetCursor()
 
 		resultSets, err := it.client.handleSearchResult(it.schema, req.GetOutputFields(), int(resp.GetResults().GetNumQueries()), resp)
 		if err != nil {
@@ -164,7 +213,7 @@ func (it *searchIteratorV2) setupCollectionID(ctx context.Context) error {
 			return err
 		}
 
-		opt.WithSearchParam(CollectionIDKey, fmt.Sprintf("%d", resp.GetCollectionID()))
+		it.collectionID = fmt.Sprintf("%d", resp.GetCollectionID())
 		schema := &entity.Schema{}
 		it.schema = schema.ReadProto(resp.GetSchema())
 		return nil
@@ -174,14 +223,13 @@ func (it *searchIteratorV2) setupCollectionID(ctx context.Context) error {
 // probeCompatiblity checks if the server support SearchIteratorV2.
 // It checks if the search result contains search iterator v2 results info and token.
 func (it *searchIteratorV2) probeCompatiblity(ctx context.Context) error {
-	opt := it.option.SearchOption()
-	opt.annRequest.topK = 1 // ok to leave it here, will be overwritten in next iteration
-	opt.annRequest.WithSearchParam(IteratorSearchBatchSizeKey, "1")
-	req, err := opt.Request()
+	req, err := it.request()
 	if err != nil {
 		return err
 	}
-	req.DbName = it.db
+	// probe with a single hit; the option itself keeps the real batch size
+	req.SearchParams = setSearchParam(req.SearchParams, spTopK, "1")
+	req.SearchParams = setSearchParam(req.SearchParams, IteratorSearchBatchSizeKey, "1")
 	return it.client.callService(func(milvusService milvuspb.MilvusServiceClient) error {
 		resp, err := milvusService.Search(ctx, req)
 		err = merr.CheckRPCCall(resp, err)

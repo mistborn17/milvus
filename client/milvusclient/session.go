@@ -252,10 +252,9 @@ func (w *queryIteratorOptionWithClusterID) ValidateParams() error {
 // cloneSearchIteratorOption returns a deep copy of a *searchIteratorOption with
 // the session's cluster id pinned into the search params.
 //
-// A search iterator mutates its option across pages (collection id, iterator
-// token, batch size), so the copy keeps those mutations off the caller's
-// option while behaving exactly like the original: SearchOption() re-applies
-// the batch size on every page and the iterator token persists between pages.
+// The copy keeps the cluster id off the caller's option while behaving
+// exactly like the original. The iterator keeps its own collection id and
+// continuation, so neither is written into this copy either.
 func cloneSearchIteratorOption(option SearchIteratorOption, clusterID string) (SearchIteratorOption, error) {
 	base, ok := option.(*searchIteratorOption)
 	if !ok {
